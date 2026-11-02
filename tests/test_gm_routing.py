@@ -2,6 +2,7 @@
 服务边界、稳定错误码、路由权限与创建期 LLM gate 放宽。"""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from datetime import datetime, timedelta, timezone
@@ -79,7 +80,8 @@ class RecordingClient:
 NO_SERVER_CLIENTS = (None, None, False)
 
 
-def runtime(state=config(), *, presence=None, server=None, online=False):
+def runtime(state=config(), *, presence=None, server=None, online=False,
+            client_factory=RecordingClient):
     if server is None:
         server = ((SimpleNamespace(name="server-main"), SimpleNamespace(name="server-check"), True)
                   if state.get("llm_provider_ref") else NO_SERVER_CLIENTS)
@@ -87,7 +89,7 @@ def runtime(state=config(), *, presence=None, server=None, online=False):
         config_state=lambda: state,
         server_clients=lambda: server,
         presence=presence if presence is not None else (lambda _gk, _uid: online),
-        client_factory=RecordingClient,
+        client_factory=client_factory,
     )
     return rt
 
@@ -201,16 +203,55 @@ def test_online_user_gm_builds_provider_chain_with_server_fallback():
     assert generation.owns_clients is True
     (main_client,) = RecordingClient.instances[:1]
     assert [(p.provider_name, p.model_name, p.fallback) for p in main_client.providers] == [
-        ("user", "qwen", False),   # user 主模型
-        ("user", "phi", True),     # user 备用
-        ("srv", "big", True),      # 服务端兜底
+        ("user::qwen", "qwen", False),   # user 主模型
+        ("user::phi", "phi", True),      # user 备用
+        ("srv::big", "big", True),       # 服务端兜底
     ]
-    assert main_client.default == "user"
+    assert main_client.default == "user::qwen"
     # 独立检定模型：user 检定链 + 服务端检定兜底。
     check_client = RecordingClient.instances[1]
     assert [(p.provider_name, p.model_name) for p in check_client.providers] == [
-        ("user", "phi"), ("srv", "big")]
+        ("user::phi", "phi"), ("srv::big", "big")]
     assert generation.check_model_enabled is True
+
+
+def test_same_provider_main_and_fallback_keep_main_selected_with_real_client():
+    """回归（审计发现 1）：同服务商的主/备模型不得因 provider_name 同名被
+    LLMClient 的 dict 塌缩覆盖——否则主模型被静默替换且降级链失效。"""
+    from src.llm.client import LLMClient
+
+    inst = table()
+    apply_settings(inst, user_settings())  # main=user/qwen, fallback1=user/phi：同服务商
+    rt = runtime(online=True, client_factory=LLMClient)
+    generation = rt.begin(inst)
+    try:
+        assert generation.source == "user"
+        client = generation.llm_client
+        assert set(client.providers) == {"user::qwen", "user::phi", "srv::big"}
+        assert client.default == "user::qwen"
+        assert client.providers[client.default].model_name == "qwen"
+        assert client.providers[client.default].fallback is False
+        assert client.providers["user::phi"].fallback is True
+        check = generation.check_llm_client
+        assert check.providers[check.default].model_name == "phi"
+    finally:
+        asyncio.run(generation.close())
+
+
+def test_duplicate_physical_fallback_is_deduped_keeping_main():
+    """主/备指向同一物理端点 (base_url, model) 时只保留主模型一条，不产生覆盖。"""
+    inst = table()
+    settings = user_settings()
+    settings["user"] = {**settings["user"],
+                        "fallback1": {"provider_ref": "user", "model": "qwen"},
+                        "fallback2": {"provider_ref": "srv", "model": "big"}}
+    apply_settings(inst, settings)
+    generation = runtime(online=True).begin(inst)
+    (main_client,) = RecordingClient.instances[:1]
+    assert [(p.provider_name, p.model_name, p.fallback) for p in main_client.providers] == [
+        ("user::qwen", "qwen", False),   # 与主模型同端点的 fallback1 被去重
+        ("srv::big", "big", True),       # 服务端兜底
+    ]
 
 
 def test_offline_user_gm_falls_back_to_server_with_reason():

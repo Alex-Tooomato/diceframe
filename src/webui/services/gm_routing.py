@@ -229,8 +229,10 @@ class GmRoutingRuntime:
         connection = resolve_provider(config, route["provider_ref"])
         if not connection or not connection["base_url"]:
             return None
+        # provider_name 必须按「服务商+模型」唯一：LLMClient 用 provider_name 建 dict（后者覆盖前者），
+        # 同服务商下主/备模型同名会让备用静默覆盖主模型。凭据仍只经 resolve_provider 解析。
         return ProviderConfig(
-            provider_name=route["provider_ref"], base_url=connection["base_url"],
+            provider_name=f'{route["provider_ref"]}::{route["model"]}', base_url=connection["base_url"],
             api_key=connection["api_key"], api_format=connection["api_format"],
             model_name=route["model"], fallback=fallback,
         )
@@ -253,6 +255,13 @@ class GmRoutingRuntime:
 
         user = view["user"] or {}
         providers: list[ProviderConfig] = []
+
+        def _listed(candidate: ProviderConfig) -> bool:
+            # 按物理端点 (base_url, model) 去重：主/备指向同一端点时保留主模型，
+            # 避免同名或同端点的备用条目把主模型的槽位覆盖掉。
+            return any(p.base_url == candidate.base_url and p.model_name == candidate.model_name
+                       for p in providers)
+
         main_route = user["main"]
         main_config = self._provider_config(config, main_route)
         if main_config is not None:
@@ -262,15 +271,13 @@ class GmRoutingRuntime:
             if not route:
                 continue
             route_config = self._provider_config(config, route, fallback=True)
-            if route_config is not None:
+            if route_config is not None and not _listed(route_config):
                 providers.append(route_config)
         if user.get("fallback_to_server", True) and self._server_main_ready(config):
             server_route = {"provider_ref": str(config.get("llm_provider_ref") or ""),
                             "model": str(config.get("model") or "")}
             server_config = self._provider_config(config, server_route, fallback=True)
-            if server_config is not None and all(
-                    p.provider_name != server_config.provider_name or p.model_name != server_config.model_name
-                    for p in providers):
+            if server_config is not None and not _listed(server_config):
                 providers.append(server_config)
 
         llm_client = self._build_client(config, providers, providers[0].provider_name)
@@ -290,9 +297,9 @@ class GmRoutingRuntime:
                 server_check_route = self._server_check_route(config)
                 if server_check_route:
                     server_check_config = self._provider_config(config, server_check_route, fallback=True)
-                    if server_check_config is not None and all(
-                            p.provider_name != server_check_config.provider_name
-                            or p.model_name != server_check_config.model_name
+                    if server_check_config is not None and not any(
+                            p.base_url == server_check_config.base_url
+                            and p.model_name == server_check_config.model_name
                             for p in check_providers):
                         check_providers.append(server_check_config)
             if check_providers:
