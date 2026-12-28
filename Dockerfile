@@ -5,15 +5,11 @@ WORKDIR /build/frontend-v2
 COPY frontend-v2/package.json frontend-v2/package-lock.json ./
 RUN npm ci --legacy-peer-deps --omit=optional
 
-COPY frontend-v2/ ./
+# 2c2g servers cannot run the full Vue type graph at build time.  CI and
+# developers produce static bundles first; Docker packages those artifacts.
 COPY src/localization/ /build/src/localization/
-RUN npm run build
-
-WORKDIR /build/frontend-v3
-COPY frontend-v3/package.json frontend-v3/package-lock.json ./
-RUN npm ci --legacy-peer-deps --omit=optional
-COPY frontend-v3/ ./
-RUN npm run build
+COPY static-v2/ /build/static-v2/
+COPY static-v3/ /build/static-v3/
 
 
 FROM python:3.11-slim AS update-build
