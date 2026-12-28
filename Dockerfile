@@ -52,7 +52,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TRPG_DOCKER_SEED_ARCHIVE=/opt/diceframe-seed/update.zip \
     TRPG_DOCKER_SEED_CHECKSUM=/opt/diceframe-seed/update.sha256
 
-RUN apt-get update \
+# Optional Debian mirror for mainland builds: --build-arg APT_MIRROR=mirrors.aliyun.com
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates fonts-noto-cjk tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/data /app/plugins /opt/diceframe-launcher /opt/diceframe-seed
