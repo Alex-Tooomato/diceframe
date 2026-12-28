@@ -53,9 +53,11 @@ const statusLine = computed(() => {
   if (!state.value) return ''
   if (effective.value) {
     const source = effective.value.source === 'user' ? copy.value.effectiveUser : copy.value.effectiveServer
-    const model = effective.value.source === 'user' && effective.value.main
-      ? `${effective.value.main.provider_name || ''} · ${effective.value.main.model || ''}`.trim()
-      : `${state.value.application.provider_ref || ''} · ${state.value.application.model || ''}`.trim()
+    if (effective.value.source === 'user') {
+      const label = state.value.user?.executor_label?.trim()
+      return label ? `${source}（${label}）` : source
+    }
+    const model = `${state.value.application.provider_ref || ''} · ${state.value.application.model || ''}`.trim()
     return model ? `${source}（${model}）` : source
   }
   return ''
@@ -101,13 +103,13 @@ async function save() {
     </div>
     <Modal v-if="editorOpen" :title="copy.title" dialog-class="gm-routing-dialog" @close="editorOpen = false">
       <form @submit.prevent="save">
-        <GmRoutingEditor v-model="draft" :providers="state?.providers || []"
-                         :server-provider-name="state?.providers.find(p => p.id === state?.application.provider_ref)?.name || state?.application.provider_ref"
+        <GmRoutingEditor v-model="draft"
+                         :server-provider-name="state?.application.provider_ref || ''"
                          :server-model="state?.application.model" />
         <p v-if="stale" class="gm-routing-reason" role="alert">{{ copy.stale }}</p>
         <p v-if="error" role="alert">{{ error }}</p>
         <div class="gm-routing-actions">
-          <button type="submit" data-testid="gm-routing-save" :disabled="busy || (draft.mode === 'user' && !draft.user?.main)">{{ copy.save }}</button>
+          <button type="submit" data-testid="gm-routing-save" :disabled="busy">{{ copy.save }}</button>
           <button type="button" :disabled="busy" @click="editorOpen = false">{{ copy.cancel }}</button>
           <button type="button" :disabled="busy" @click="open">{{ copy.reload }}</button>
         </div>
