@@ -48,6 +48,7 @@ from src.webui.services import combat_extension as combat_extension_service
 from src.webui.services import adventure_runtime
 from src.game_profiles.service import ProfileService, ProfileDependencies
 from src.webui.services.ai_seats import AISeatDependencies, AISeatRuntime, AISeatService
+from src.webui.services.gm_relay import GmRelayHub
 from src.webui.services.gm_routing import GmRoutingDependencies, GmRoutingRuntime, GmRoutingService
 from src.webui.services.check_decisions import CheckDecisionDependencies, CheckDecisionService
 from src.webui.services.game_preferences import GamePreferenceDependencies, GamePreferenceService
@@ -186,6 +187,7 @@ class WebAPI:
         # 本局 GM 模型路由（user GM / 服务端）：解析 live 配置 + SSE presence，
         # 服务端默认客户端透传引用（composition 管理其生命周期）。presence 探针
         # 由应用层（bootstrap / 配置热重载）注入 connection_pool.is_online。
+        self._gm_relay_hub = GmRelayHub()
         self._gm_routing_runtime = GmRoutingRuntime(
             config_state=lambda: self._config_state,
             server_clients=lambda: (
@@ -193,6 +195,7 @@ class WebAPI:
                 self._handler.check_llm_client,
                 self._handler.check_model_enabled,
             ),
+            relay_hub=self._gm_relay_hub,
         )
         self._gm_routing = GmRoutingService(GmRoutingDependencies(
             get_instance=self.get_game_instance, save_instance=self._reg.save,
@@ -1159,12 +1162,8 @@ class WebAPI:
     # GM 路由创建期校验：runtime 的 reason 码 → 用户可读提示（中文主语言）。
     _GM_ROUTING_REASONS = {
         "invalid_mode": "GM 来源仅支持 server / user",
-        "main_required": "user GM 模式必须选择主模型",
-        "provider_missing": "所选 AI 服务商不存在",
-        "provider_unconfigured": "所选 AI 服务商缺少连接配置",
-        "model_required": "缺少模型名称",
-        "model_missing": "所选模型不在服务商目录中",
-        "model_not_chat": "所选模型不支持对话生成",
+        "unsupported GM routing fields": "GM 路由配置包含未知字段",
+        "invalid GM routing executor_label": "执行器备注过长（≤80 字符）",
     }
 
     def _validate_creation_gm_routing(self, raw: Any) -> dict[str, Any] | None:
@@ -2013,9 +2012,22 @@ class WebAPI:
     async def update_gm_routing_settings(self, game_key: str, body: Any) -> dict[str, Any]:
         return await self._gm_routing.update(game_key, body)
 
-    def set_gm_presence_probe(self, probe) -> None:
-        """应用层注入 presence 探针（connection_pool.is_online）；热重载后重绑。"""
+    def set_gm_presence_probe(self, probe, pool=None) -> None:
+        """应用层注入 presence 探针与 SSE 通道（connection_pool）；热重载后重绑。
+
+        pool 传入时同时把 pool.broadcast 接到 user GM relay 通道（任务下发）；
+        probe 既驱动 GM 在线判定，也驱动 relay 的掉线检测。
+        """
         self._gm_routing_runtime.set_presence_probe(probe)
+        self._gm_relay_hub.rebind(
+            presence=probe,
+            send=pool.broadcast if pool is not None else None,
+        )
+
+    @property
+    def gm_relay_hub(self) -> GmRelayHub | None:
+        """user GM client 执行器的任务通道（routes 层回传用）。"""
+        return self._gm_relay_hub
 
     def check_mode_settings(self, game_key: str, viewer: Any) -> dict[str, Any]:
         return self._check_modes.read(game_key, viewer)

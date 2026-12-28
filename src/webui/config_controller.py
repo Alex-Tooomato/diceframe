@@ -331,10 +331,10 @@ class ConfigController:
             self.attach_agent_actions(app, new_api)
 
         if new_api is not None and app.get("api") is new_api and app.get("connection_pool") is not None:
-            # user GM presence 探针随热重载重绑到新的 WebAPI（bootstrap 首绑）。
+            # user GM presence 探针与 relay 通道随热重载重绑到新的 WebAPI（bootstrap 首绑）。
             binder = getattr(new_api, "set_gm_presence_probe", None)
             if binder is not None:
-                binder(app["connection_pool"].is_online)
+                binder(app["connection_pool"].is_online, app["connection_pool"])
 
         if (
             model_runtime_changed

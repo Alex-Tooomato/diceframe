@@ -197,7 +197,7 @@ class WebUIBootstrap:
         # （配置热重载换 WebAPI 时由 config_controller 重绑）。
         pool = app.get("connection_pool")
         if pool is not None:
-            app["api"].set_gm_presence_probe(pool.is_online)
+            app["api"].set_gm_presence_probe(pool.is_online, pool)
         dependencies.activate_api_runtime(subsystems, app["api"])
         app["updater"] = updater_svc.UpdaterService(
             updater_svc.UpdaterDependencies(

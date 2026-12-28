@@ -28,7 +28,7 @@ from src.password_hashing import hash_password
 
 logger = logging.getLogger("trpg")
 
-CURRENT_INSTANCE_SCHEMA_VERSION = 49
+CURRENT_INSTANCE_SCHEMA_VERSION = 50
 
 # 内置 freeform_coc 在 Currency Model V2 中把 base_unit 从「美元」升级为
 # 「美分」（1 amount = 1 美分），存量 CoC 存档的所有 canonical 金额必须 ×100
@@ -1054,6 +1054,38 @@ def _migrate_v48_to_v49(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _migrate_v49_to_v50(payload: dict[str, Any]) -> dict[str, Any]:
+    """GM 路由槽 schema 1 → 2：user GM 改为 client 端执行。
+
+    schema 1 的 user 配置引用服务端共享目录里的模型（由服务端代发请求）；
+    schema 2 起 user GM 的生成改由 GM 浏览器内的执行器完成，模型引用不再
+    存档。迁移只保留 mode / revision / fallback_to_server，丢弃 v1 的
+    main/fallback/check 模型引用（执行器配置本来就在 GM 浏览器本地重新配
+    一次）；server 模式与未知/损坏槽位原样保留，由运行时按模块契约处理。
+    """
+    from src.engine.modules import gm_routing
+
+    modules = payload.get("modules")
+    slot = modules.get("gm_routing") if isinstance(modules, dict) else None
+    if isinstance(slot, dict) and slot.get("schema_version") == 1:
+        migrated = {
+            "schema_version": 2,
+            "revision": slot.get("revision") if type(slot.get("revision")) is int else 0,
+            "mode": slot.get("mode") if slot.get("mode") in gm_routing.MODES else "server",
+            "user": None,
+        }
+        if migrated["mode"] == "user":
+            legacy_user = slot.get("user")
+            fallback = True
+            if isinstance(legacy_user, dict):
+                fallback = legacy_user.get("fallback_to_server") is not False
+            migrated["user"] = {"executor_label": "", "fallback_to_server": fallback}
+        if isinstance(modules, dict):
+            modules["gm_routing"] = migrated
+    payload["instance_schema_version"] = 50
+    return payload
+
+
 def migrate_game_state_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     """Apply sequential, idempotent migrations to one persisted save payload."""
 
@@ -1219,6 +1251,9 @@ def migrate_game_state_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     if version == 48:
         payload = _migrate_v48_to_v49(payload)
         version = 49
+    if version == 49:
+        payload = _migrate_v49_to_v50(payload)
+        version = 50
     payload["instance_schema_version"] = version
     from src.migrations.run_story import validate_slot_envelopes
     validate_slot_envelopes(payload)

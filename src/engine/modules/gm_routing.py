@@ -1,23 +1,25 @@
-"""Persisted GM model routing. Only provider references belong in saves.
+"""Persisted GM routing. user GM = client-side execution; saves store intent only.
 
-本局 GM（user GM）可以在服务端共享服务商目录中选择自己的主模型 / 备用模型 /
-独立检定模型；user GM 掉线时运行时自动回退服务端全局配置。存档只保存引用与
-开关，绝不保存 base_url / api_key（凭据解析唯一出口是
-``src.ai_providers.resolve_provider``）。
+本局 GM 路由（schema 2）：``mode`` 为 ``server``（服务端模型）或 ``user``（user GM）。
+user 模式下生成请求**不由服务端发出**：服务端把拼好的任务经对局 SSE 推给在线
+GM 的浏览器，由 GM 端执行器（本地推理服务 / GM 自己的 API key / 手动粘贴）完成，
+仅将结果回传服务端。因此存档只保存「意图与开关」——``executor_label`` 是纯展示
+用的执行器备注；执行器的真实配置（base_url / model / api_key）只存在 GM 的浏览器
+本地，绝不落服务端，存档与配置目录均不涉及。user GM 掉线时运行时自动回退服务端
+全局模型（``fallback_to_server``）。
 """
 from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
 
-from src.ai_providers import is_valid_provider_id
 from src.engine.module_state import ModuleStateSpec, get_module_state, register_module_state, set_module_state
 
 MODULE_NAME = "gm_routing"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MODES = ("server", "user")
-ROUTE_FIELDS = ("provider_ref", "model")
-USER_FIELDS = ("main", "fallback1", "fallback2", "check", "fallback_to_server")
+USER_FIELDS = ("executor_label", "fallback_to_server")
+_LABEL_MAX = 80
 
 
 def fresh() -> dict[str, Any]:
@@ -34,38 +36,21 @@ def ensure(raw: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else fresh()
 
 
-def validate_route(raw: Any) -> dict[str, Any] | None:
-    """一条模型引用：``{"provider_ref": id, "model": name}``；``None`` 表示继承服务端。"""
-    if raw is None:
-        return None
-    if not isinstance(raw, dict) or raw.keys() - set(ROUTE_FIELDS):
-        raise ValueError("unsupported GM routing route fields")
-    result: dict[str, Any] = {}
-    for key in ROUTE_FIELDS:
-        value = raw.get(key)
-        if not isinstance(value, str) or not value.strip() or len(value) > 160:
-            raise ValueError(f"invalid GM routing {key}")
-        result[key] = value.strip()
-    if not is_valid_provider_id(result["provider_ref"]):
-        raise ValueError("invalid GM routing provider_ref")
-    return result
-
-
 def validate_user_settings(raw: Any) -> dict[str, Any]:
-    """校验 user GM 的模型选择；``None`` 路由 = 该能力继承服务端全局配置。"""
+    """校验 user GM 配置。执行器本体在 GM 浏览器端，这里只有展示备注与回退开关。"""
     if raw is None:
-        return {"main": None, "fallback1": None, "fallback2": None,
-                "check": None, "fallback_to_server": True}
+        return {"executor_label": "", "fallback_to_server": True}
     if not isinstance(raw, dict) or raw.keys() - set(USER_FIELDS):
         raise ValueError("unsupported GM routing fields")
-    result = {
-        "main": validate_route(raw.get("main")),
-        "fallback1": validate_route(raw.get("fallback1")),
-        "fallback2": validate_route(raw.get("fallback2")),
-        "check": validate_route(raw.get("check")),
+    label = raw.get("executor_label")
+    if label is None:
+        label = ""
+    if not isinstance(label, str) or len(label) > _LABEL_MAX:
+        raise ValueError("invalid GM routing executor_label")
+    return {
+        "executor_label": label.strip(),
         "fallback_to_server": raw.get("fallback_to_server") is not False,
     }
-    return result
 
 
 def settings_state(instance: Any) -> dict[str, Any]:
@@ -88,13 +73,11 @@ def update_settings(instance: Any, raw: Any, *, expected_revision: int) -> int:
     if mode not in MODES:
         raise ValueError("invalid GM routing mode")
     user = validate_user_settings(raw.get("user") if isinstance(raw, dict) else None)
-    if mode == "user" and user["main"] is None:
-        raise ValueError("main_required")
     slot = settings_state(instance)
     if type(expected_revision) is not int or expected_revision != slot["revision"]:
         raise ValueError("GM routing revision changed")
     slot["mode"] = mode
-    slot["user"] = user
+    slot["user"] = user if mode == "user" else None
     slot["revision"] += 1
     return slot["revision"]
 

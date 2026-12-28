@@ -1,15 +1,32 @@
+export interface GameSseRelayTaskParams {
+  system_prompt?: string
+  user_message?: string
+  temperature?: number
+  max_tokens?: number
+  json_mode?: boolean
+  tools?: unknown
+  tool_choice?: string
+  stream_hint?: boolean
+}
+
 export interface GameSsePayload {
   type?: string
   text?: string
   story?: unknown
   state_version?: number
+  /** user GM client 执行器任务（服务端 → GM 浏览器，定向下发）。 */
+  task_id?: string
+  kind?: string
+  deadline_ts?: number
+  params?: GameSseRelayTaskParams
 }
 
-export type GameSseEffect = 'baseline' | 'narration-delta' | 'narration-reset' | 'story-update' | 'refresh'
+export type GameSseEffect = 'baseline' | 'narration-delta' | 'narration-reset' | 'story-update' | 'gm-relay-task' | 'refresh'
 
 /**
  * SSE baseline 只确认“HTTP 首次快照之后从哪里继续”，不得再触发一次完整刷新。
  * 其余公开/私有状态事件仍统一走 useGame 的合并刷新，避免各组件解释存档结构。
+ * gm_relay_task 是下发载荷而非状态变化：交给执行器组件，不触发刷新。
  */
 export function gameSseEffect(payload: GameSsePayload | null): GameSseEffect {
   const type = payload?.type || ''
@@ -17,6 +34,7 @@ export function gameSseEffect(payload: GameSsePayload | null): GameSseEffect {
   if (type === 'narration_delta') return 'narration-delta'
   if (type === 'narration_reset') return 'narration-reset'
   if (type === 'story_update') return 'story-update'
+  if (type === 'gm_relay_task') return 'gm-relay-task'
   return 'refresh'
 }
 

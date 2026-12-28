@@ -33,6 +33,8 @@ export function useGame(){
   const userId = ref(routeUser())
   const detail = ref<GameDetail|null>(null), players = ref<Player[]>([]), log = ref<LogEntry[]>([]), liveNarration = ref(''), liveStory = ref<StorySequence | null>(null)
   const rulesetStateSignal = ref(0)
+  /** user GM client 执行器任务：SSE 定向下发，执行器组件 watch 消费（不自增刷新）。 */
+  const gmRelayTask = ref<{ seq: number; task: GameSsePayload | null }>({ seq: 0, task: null })
   const privateMessages = ref<PrivateMessage[]>([]), tableTalk = ref<TableTalkExchange[]>([]), map = ref<MapData>({locations:[]}), lore = ref<LoreKeywords>({}), loreEntries = ref<LoreEntry[]>([]), loading=ref(false), error=ref('')
   const checkReveals = ref<Record<string, CheckRevealRecord>>({}), diceRevealMode = ref<'auto'|'click'>('auto')
   // The GM closed the player entrance: stop reconnecting/polling until the player retries.
@@ -272,6 +274,10 @@ export function useGame(){
         try{payload=JSON.parse(ev.data)}catch{payload=null}
         const effect=gameSseEffect(payload)
         if(effect==='baseline')return
+        if(effect==='gm-relay-task'){
+          gmRelayTask.value={seq:gmRelayTask.value.seq+1,task:payload}
+          return
+        }
         if(effect==='narration-delta'){liveNarration.value+=String(payload?.text||'');return}
         if(effect==='narration-reset'){liveNarration.value='';liveStory.value=null;return}
         if(effect==='story-update'){
@@ -336,5 +342,5 @@ export function useGame(){
   // 须按最新条目的 round 判断，否则“GM 思考中”在正式输出落地后残留。
   watch(() => log.value[log.value.length - 1]?.round, (next, prev) => { if (next !== prev) { liveNarration.value = ''; liveStory.value = null } })
   onBeforeUnmount(()=>{connectVersion++;refreshEpoch++;refreshAfterCurrent=false;source?.close();unsubscribePeerEvents?.();revokeMapBackgroundAsset(map.value);clearRefreshTimer();if(pollTimer)clearInterval(pollTimer);if(reconnectTimer)clearTimeout(reconnectTimer)})
-  return {currentGame,userId,actorId,detail,players,player,log,privateMessages,tableTalk,map,lore,loreEntries,loading,error,accessClosed,isGm,refresh,connect,retryAccess,selectGame,liveNarration,liveStory,rulesetStateSignal,checkReveals,diceRevealMode}
+  return {currentGame,userId,actorId,detail,players,player,log,privateMessages,tableTalk,map,lore,loreEntries,loading,error,accessClosed,isGm,refresh,connect,retryAccess,selectGame,liveNarration,liveStory,rulesetStateSignal,gmRelayTask,checkReveals,diceRevealMode}
 }
