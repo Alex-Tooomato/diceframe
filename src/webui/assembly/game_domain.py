@@ -142,6 +142,9 @@ class GameDomainDependencies:
     get_plugin_host: Callable[[], Any] | None = None
     get_turn_dependencies: Callable[[], Any] | None = None
     get_ruleset_gameplay_dependencies: Callable[[], Any] | None = None
+    # GM routing hooks stay optional so lifecycle code has no direct GM-routing import.
+    validate_gm_routing: Callable[[Any], dict[str, Any] | None] | None = None
+    apply_gm_routing: Callable[[Any, dict[str, Any]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -908,6 +911,8 @@ def assemble_game_domain(deps: GameDomainDependencies) -> GameDomainBundle:
                 if deps.plugin_content_dependencies is not None
                 else None
             ),
+            validate_gm_routing=deps.validate_gm_routing,
+            apply_gm_routing=deps.apply_gm_routing,
         )
     )
 

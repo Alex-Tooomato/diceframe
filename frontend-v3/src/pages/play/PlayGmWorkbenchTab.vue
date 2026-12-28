@@ -10,6 +10,7 @@ import type { GameDetail, PlayerSeat } from '@/api/types'
 import { useAppLocale } from '@/lib/i18n'
 import PlayAiSeatsModal from './PlayAiSeatsModal.vue'
 import PlayBotBindModal from './PlayBotBindModal.vue'
+import GmRoutingPanel from '@/features/play/gm-routing/GmRoutingPanel.vue'
 
 defineProps<{
   game: GameDetail
@@ -82,6 +83,7 @@ const botBindOpen = ref(false)
         <Layers class="h-3.5 w-3.5" />
         <span>{{ t('playDeepWorkbench') }}</span>
       </button>
+      <GmRoutingPanel :game-key="gameKey" :is-gm="true" @changed="emit('refresh')" />
       <button
         type="button"
         data-testid="gm-quick-payment-btn"

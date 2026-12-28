@@ -6,6 +6,7 @@ import type { GeneratedWorldPreview } from '@/pages/create/CreateStep1World.vue'
 import { characterBackstoryOf, withRulesetBackstory } from '@/features/rulesets/builderHelper'
 import { PERSONA_SLOTS, personaProfileOf, personaProfilePayload } from '@/pages/characters/personaProfile'
 import { attachAiSeatSettings } from '@/features/create/createAiSeat'
+import { settingsPayload, type GmRoutingSettings } from '@/features/gm-routing/types'
 
 export const CREATE_DRAFT_KEY = 'df_v3_create_wizard_draft_v2'
 
@@ -38,6 +39,7 @@ export interface CreateDraftData {
   playerRollMode?: string
   openRoom?: boolean
   mapBackgroundChoice?: string
+  gmRouting?: GmRoutingSettings
   party?: PartyDraft[]
 }
 
@@ -289,6 +291,7 @@ export interface BuildCreatePayloadInput {
   roomPassword: string
   mapBackground: unknown
   players: Array<Record<string, unknown>>
+  gmRouting: GmRoutingSettings
 }
 
 export function buildCreateGamePayload(input: BuildCreatePayloadInput): Record<string, unknown> {
@@ -322,6 +325,7 @@ export function buildCreateGamePayload(input: BuildCreatePayloadInput): Record<s
     character_name: input.players[0]?.character_name || undefined,
     character_card_id: input.players[0]?.character_card_id || undefined,
   }
+  if (input.gmRouting.mode === 'user') payload.gm_routing = settingsPayload(input.gmRouting)
 
   if (input.launchMode === 'adventure') {
     if (input.moduleWorldApplies) {

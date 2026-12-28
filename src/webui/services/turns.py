@@ -17,15 +17,15 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 from src.commands.ai_player import StructuredExplorationBridge
 from src.commands.round_llm import invoke_on_reset
 from src.commands.round_processor import (
-    CheckModelNotConfigured,
     CheckPreparationError,
-    InvalidCheckPlan,
+    GmModelNotConfigured,
     RoundNotProcessed,
     RoundProcessingFailure,
     classify_round_failure,
 )
 from src.webui.services.turn_failures import (
     check_model_result as _check_model_result,
+    gm_model_result as _gm_model_result,
     notify_round_failed as _notify_round_failed,
     round_failure_result as _round_failure_result,
     round_rollback_failed_result as _round_rollback_failed_result,
@@ -472,6 +472,22 @@ async def _process_round(
         result = _check_model_result(instance, exc)
         await _notify_round_failed(on_delta)
         raise RoundProcessingError(result, rolled_back=True) from exc
+    except GmModelNotConfigured as exc:
+        if getattr(exc, "rollback_failed", False):
+            result = _round_rollback_failed_result(instance, exc=exc)
+            await _notify_round_failed(on_delta)
+            raise RoundProcessingError(result, rolled_back=False) from exc
+        if getattr(exc, "rolled_back", None) is not True:
+            rolled_back = await _rollback_failed_round(
+                dependencies, instance, game_key, on_reset=on_reset,
+            )
+            if not rolled_back:
+                result = _round_rollback_failed_result(instance, exc=exc)
+                await _notify_round_failed(on_delta)
+                raise RoundProcessingError(result, rolled_back=False) from exc
+        result = _gm_model_result(instance, exc)
+        await _notify_round_failed(on_delta)
+        raise RoundProcessingError(result, rolled_back=True) from exc
     except Exception as exc:
         if run_changed is not None and run_changed():
             raise RoundProcessingError(_gate_rejection(instance, "", RUN_CHANGED)) from exc
@@ -786,6 +802,10 @@ async def _advance_progression(
             res = _check_model_result(instance, exc)
         await _notify_round_failed(on_delta)
         return res
+    except GmModelNotConfigured as exc:
+        if not await _rollback_unprocessed_advance(dependencies, instance, game_key):
+            return _round_rollback_failed_result(instance, exc=exc)
+        return _gm_model_result(instance, exc)
     if run_changed is not None and run_changed():
         return _gate_rejection(instance, viewer_uid, RUN_CHANGED)
     if checks.player_roll_waiting(instance):
@@ -1285,6 +1305,11 @@ async def advance_round(
             res = _check_model_result(instance, exc)
             await _notify_round_failed(on_delta)
             return res
+        except GmModelNotConfigured as exc:
+            if not checks.round_checks_prepared(instance):
+                if not await _rollback_unprocessed_advance(dependencies, instance, game_key):
+                    return _round_rollback_failed_result(instance, exc=exc)
+            return _gm_model_result(instance, exc)
         if checks.player_roll_waiting(instance):
             clear_last_round_failure(instance)
             await dependencies.save_instance(instance)
@@ -1353,6 +1378,10 @@ async def advance_round(
                 res = _check_model_result(instance, exc)
             await _notify_round_failed(on_delta)
             return res
+        except GmModelNotConfigured as exc:
+            if not await _rollback_unprocessed_advance(dependencies, instance, game_key):
+                return _round_rollback_failed_result(instance, exc=exc)
+            return _gm_model_result(instance, exc)
         if checks.player_roll_waiting(instance):
             await dependencies.save_instance(instance)
             await _notify_checks_changed(on_delta)

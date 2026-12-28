@@ -29,6 +29,7 @@
   check_failure_llm_upstream_status: "独立检定模型服务商或中转站返回异常（HTTP %{status}），本轮已退回行动阶段，请稍后重试或更换模型"
   check_failure_output_truncated: "独立检定模型输出达到长度上限被截断，本轮已退回行动阶段，请重试或更换检定模型"
   check_model_not_configured: "独立检定模型未配置，请前往设置选择有效服务商和模型，或关闭独立检定模型"
+  gm_model_not_configured: "本局 GM 模型不可用：user GM 未在线且服务端主模型未配置。user GM 重新连接或配置修复后可直接重试。"
   round_rollback_failed: "回合恢复失败，请刷新后检查对局状态"
   invalid_check_plan: "独立检定模型未返回有效检定方案，本轮已退回行动阶段，已保留已提交的行动。请房主点击「推进回合」重试本轮检定（重试时每条行动只会结算一次）。"
   invalid_check_plan_details: "具体原因：%{details}"

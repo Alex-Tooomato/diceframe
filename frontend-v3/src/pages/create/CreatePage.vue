@@ -56,7 +56,7 @@ const {
   openRoom, roomPassword, party, importEmbeddedLore, ruleBuilder, difficulty, narrativePerspective,
   storyMode, advancementMode, advancementAuthority, gmStyleFollowWorld, gmTone, gmVerbosity, gmPace,
   gmCustomInstructions, coverFileName, coverPreview, mapBackgroundChoice, mapBackgroundFile, mapBackgroundFileName,
-  bindQqGroup, launchSuccessModal, reviewModal, partyStepRef, requiresAuthoritativeRule, isGalRule, isDicelessRule,
+  bindQqGroup, gmRouting, launchSuccessModal, reviewModal, partyStepRef, requiresAuthoritativeRule, isGalRule, isDicelessRule,
   supportsAdvancement, adventureCatalogue, adventureSelectedKey, selectedAdventure, adventureIssue,
   adventureLoading, activeWorldName, activeWorldDesc, activeWorldId, hasWorldDefaultLore, aiConfigured,
   displayedLorebooks, canAdvanceStep1, loreSummaryLabel, reviewSeat, activeRuleDisplayName,
@@ -169,6 +169,9 @@ onMounted(() => { restoreDraft(); void loadOptions() })
             @update:gm-style-follow-world="gmStyleFollowWorld = $event" @update:gm-tone="gmTone = $event"
             @update:gm-verbosity="gmVerbosity = $event" @update:gm-pace="gmPace = $event"
             @update:gm-custom-instructions="gmCustomInstructions = $event" @update:map-background-choice="mapBackgroundChoice = $event"
+            v-model:gm-routing="gmRouting"
+            :server-provider-name="settingsStore.config.ai_providers?.find(p => p.id === settingsStore.config.llm_provider_ref)?.name || settingsStore.config.llm_provider_ref || ''"
+            :server-model="settingsStore.config.model || ''"
             @pick-cover="handleCoverPick" @pick-map-background="handleMapBackgroundPick"
             @clear-map-background="mapBackgroundFile = null; mapBackgroundFileName = ''"
           />

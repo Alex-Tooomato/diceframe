@@ -8,6 +8,7 @@ import logging
 import random
 import uuid
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
@@ -232,8 +233,28 @@ class RoundProcessingFailure(RuntimeError):
         self.failure_reason = failure_reason
 
 
+class GmModelNotConfigured(RuntimeError):
+    """No per-game user GM or server GM model is available for narration."""
+
+    error_code = "GM_MODEL_NOT_CONFIGURED"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        rolled_back: bool | None = None,
+        rollback_failed: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.rolled_back = rolled_back
+        self.rollback_failed = rollback_failed
+
+
 class RoundProcessor:
     """处理完整的一轮判定：context 拼接 → LLM 调用 → 解析 → 更新状态 → 播报。"""
+
+    # 类级默认：object.__new__ 构造（部分事务前置测试）也能安全判空。
+    _gm_routing: Any = None
 
     def __init__(
         self,
@@ -258,11 +279,15 @@ class RoundProcessor:
         advance_adventure_world: Callable[[GameInstance], dict[str, Any]] | None = None,
         check_model_enabled: bool = False,
         check_llm_client: Any | None = None,
+        gm_routing_runtime: Any | None = None,
     ):
         self.registry = registry
         self.llm_client = llm_client
         self.check_model_enabled = check_model_enabled
         self.check_llm_client = check_llm_client
+        # 本局 GM 模型路由（user GM / 服务端）：None = 无路由能力（沿用服务端
+        # 全局客户端），由 composition 在运行时注入。
+        self._gm_routing = gm_routing_runtime
         self.matcher = matcher
         self.lore_retriever = lore_retriever or LoreRetriever(matcher)
         self.lorebook_store = lorebook_store
@@ -296,6 +321,49 @@ class RoundProcessor:
 
     def set_image_generation_service(self, service) -> None:
         self._image_generation = service
+
+    def set_gm_routing_runtime(self, runtime) -> None:
+        """注入本局 GM 模型路由运行时；None 表示回退服务端全局客户端。"""
+        self._gm_routing = runtime
+
+    async def _begin_gm_generation(self, instance: GameInstance):
+        """解析本局这一刻的 GM 客户端；无 GM 可用时抛 GmModelNotConfigured。"""
+        if self._gm_routing is None:
+            return None
+        generation = self._gm_routing.begin(instance)
+        if generation.reason == "model_unavailable":
+            await generation.close()
+            raise GmModelNotConfigured(
+                "本局 user GM 与服务端都没有可用的 GM 主模型；user GM 上线或配置修复后可直接重试")
+        return generation
+
+    @asynccontextmanager
+    async def _background_gm_client(self, instance: GameInstance):
+        """后台可选能力（摘要/分镜补全）的 GM 客户端；无可用模型时 yield None。
+
+        后台任务独立解析并自管临时客户端生命周期（GM 可能已掉线 → 服务端模型）；
+        与回合主流程的 generation 互不共享，绝不把配置问题当错误上抛。
+        """
+        generation = None
+        if self._gm_routing is not None and instance is not None:
+            try:
+                generation = self._gm_routing.begin(instance)
+            except Exception:
+                logger.exception("后台任务 GM 路由解析失败，改用服务端模型: %s",
+                                 getattr(instance, "game_key", "?"))
+        client = self.llm_client
+        if generation is not None:
+            if generation.reason == "model_unavailable":
+                client = None
+            elif generation.source == "user":
+                # server 来源沿用调用方自己的服务端客户端（同一 composition），
+                # 仅 user 来源使用这里自管生命周期的临时客户端。
+                client = generation.llm_client or self.llm_client
+        try:
+            yield client
+        finally:
+            if generation is not None:
+                await generation.close()
 
     def set_defer_hosted_players(self, enabled: bool) -> None:
         self._defer_hosted_players = enabled
@@ -386,19 +454,28 @@ class RoundProcessor:
         instance.complete_round_check_preparation()
         return list(checks.last_checks(instance))
 
-    def _check_context(self) -> round_checks.CheckPreparationContext:
-        """The check-preparation pipeline's dependencies, read fresh on every call.
+    def _check_context(
+        self, generation: Any | None = None,
+    ) -> round_checks.CheckPreparationContext:
+        """The check-preparation dependencies, read fresh on every call.
 
-        The callables are the processor's own bound methods, so ruleset
-        resolution, deferred-check admission and the offline compatibility
-        fallback keep behaving exactly as before.
+        A routed user-GM generation overrides the processor's server clients;
+        server routing reuses this composition's already-owned clients.
         """
 
+        check_enabled = self.check_model_enabled
+        check_client = self.check_llm_client
+        main_client = self.llm_client
+        if generation is not None:
+            check_enabled = generation.check_model_enabled
+            check_client = generation.check_llm_client
+            if generation.source == "user":
+                main_client = generation.llm_client or self.llm_client
         return round_checks.CheckPreparationContext(
             registry=self.registry,
-            llm_client=self.llm_client,
-            check_llm_client=self.check_llm_client,
-            check_model_enabled=self.check_model_enabled,
+            llm_client=main_client,
+            check_llm_client=check_client,
+            check_model_enabled=check_enabled,
             _dice=self._dice,
             _prompt=self._prompt,
             _load_world_template=self._load_world_template,
@@ -408,15 +485,21 @@ class RoundProcessor:
             prepare_round_checks=self.prepare_round_checks,
         )
 
-    async def prepare_round_checks_ai(self, instance: GameInstance, *, roll_token: str = "") -> list[dict]:
-        """Stage runtime work away from live authority; retain the core path."""
-        # Module admission guards stay ahead of context construction: the
-        # transaction-preflight contract rejects an unsupported module schema
-        # before any other processor state is touched.
+    async def prepare_round_checks_ai(
+        self, instance: GameInstance, *, roll_token: str = "",
+    ) -> list[dict]:
+        """Prepare checks through the per-game GM route when one is configured."""
         progression.require_writable(instance)
         session_stats.require_writable(instance)
         checks.require_writable(instance)
-        return await round_checks.prepare_round_checks_ai(self._check_context(), instance, roll_token=roll_token)
+        generation = await self._begin_gm_generation(instance)
+        try:
+            return await round_checks.prepare_round_checks_ai(
+                self._check_context(generation), instance, roll_token=roll_token,
+            )
+        finally:
+            if generation is not None:
+                await generation.close()
 
     async def _prepare_round_checks_ai(
         self, instance: GameInstance, *, isolated_runtime: bool = False,
@@ -483,6 +566,30 @@ class RoundProcessor:
             )
             record_round_failure(instance, record)
             raise
+        except GmModelNotConfigured as exc:
+            # Per-game routing failures have the same recovery semantics as a
+            # dedicated check-model failure for direct callers.
+            rolled_back = await self._recover_failed_round(instance, on_reset=on_reset)
+            exc.rolled_back = rolled_back
+            exc.rollback_failed = not rolled_back
+            record = build_round_failure_record(
+                instance,
+                stage="gm_model",
+                error_code=GmModelNotConfigured.error_code if rolled_back else "ROUND_ROLLBACK_FAILED",
+                message="",
+                failure_reason="gm_model_not_configured",
+                rolled_back=rolled_back,
+                exc=exc,
+            )
+            record["message"] = format_failure_message(
+                getattr(instance, "language", "") or None,
+                stage="gm_model",
+                failure_reason="gm_model_not_configured",
+                rolled_back=rolled_back,
+                http_status=record.get("http_status"),
+            )
+            record_round_failure(instance, record)
+            raise
         from src.engine import check_decisions
 
         if checks.player_roll_waiting(instance):
@@ -510,6 +617,15 @@ class RoundProcessor:
             raise
         except RoundNotProcessed:
             raise
+        except GmModelNotConfigured as exc:
+            # impl 内部解析路由时才发现无可用 GM：与前置检定准备同级的可恢复
+            # 配置错误，同样必须回滚并保留稳定 error_code。
+            rolled_back = await self._recover_failed_round(instance, on_reset=on_reset)
+            if not rolled_back:
+                raise GmModelNotConfigured(
+                    str(exc), rolled_back=False, rollback_failed=True,
+                ) from exc
+            raise GmModelNotConfigured(str(exc), rolled_back=True) from exc
         except Exception as exc:
             # 判定/叙事失败不允许把对局留在 ACTIVE_JUDGMENT：那会让玩家永远
             # 看到"正在生成剧情"（生产事故 2026-09-10）。回滚到行动阶段后
@@ -657,7 +773,11 @@ class RoundProcessor:
         关机 save_all_active 会落盘。round_number 在调度时快照，避免日志读到被推进的值。
         """
         try:
-            await summarize(instance, self.llm_client, "", self.summary_max_tokens)
+            async with self._background_gm_client(instance) as client:
+                if client is None:
+                    logger.info("无可用 GM 模型，跳过后台摘要压缩 (round=%d)", round_number)
+                    return
+                await summarize(instance, client, "", self.summary_max_tokens)
         except Exception:
             logger.exception("摘要压缩失败，已跳过 (round=%d)", round_number)
 
@@ -724,7 +844,22 @@ class RoundProcessor:
         )
 
     async def process_round_impl(self, instance: GameInstance, *, on_delta=None, on_reset=None) -> tuple[str, dict | None]:
-        """实际的判定处理逻辑。"""
+        """实际的判定处理逻辑（兼容旧内部调用 seam；运行时入口走 ``process_round``）。
+
+        GM 叙事模型按本局路由解析（user GM 在线时用其配置，掉线自动回退服务端）；
+        临时客户端在本方法内用完即关，后台任务（摘要/分镜）各自独立解析。
+        """
+        generation = await self._begin_gm_generation(instance)
+        try:
+            return await self._process_round_impl_routed(
+                instance, generation, on_delta=on_delta, on_reset=on_reset)
+        finally:
+            if generation is not None:
+                await generation.close()
+
+    async def _process_round_impl_routed(
+        self, instance: GameInstance, generation=None, *, on_delta=None, on_reset=None,
+    ) -> tuple[str, dict | None]:
         progression.require_writable(instance)
         session_stats.require_writable(instance)
         checks.require_writable(instance)
@@ -733,8 +868,14 @@ class RoundProcessor:
         ruleset_runtime.require_writable(instance)
         module_hooks.preflight(instance, module_hooks.NARRATIVE_VIEW)
         expected_run_id = instance.run_id
+        # 本局生效的 GM 主客户端：无路由/服务端透传时即服务端全局客户端。
+        llm = self.llm_client
+        if generation is not None and generation.source == "user":
+            llm = generation.llm_client or self.llm_client
         if not checks.round_checks_prepared(instance):
-            await self.prepare_round_checks_ai(instance)
+            await round_checks.prepare_round_checks_ai(
+                self._check_context(generation), instance,
+            )
         # The planning phase may create an explicitly-authorized table offer.
         # Capture the narrative-start snapshot only after planning completes;
         # confirmations of this snapshot may resolve while the LLM streams,
@@ -762,7 +903,7 @@ class RoundProcessor:
         })
         # 整体 lore 预算由既有 context 预算派生（唯一的 context-window authority），
         # 在检索阶段就收口，避免把远超预算的条目一路带到 composer 再裁。
-        provider_name = self.llm_client.default if self.llm_client else ""
+        provider_name = llm.default if llm else ""
         lorebook_matches = await self.lore_retriever.retrieve(
             instance, actions_text, action_actor_uids=action_actor_uids,
             overall_budget=lore_char_budget(provider_name),
@@ -846,14 +987,14 @@ class RoundProcessor:
             authoritative_events_text=pending_combat_events_text)
 
         context = await append_multistep_analysis(
-            self.llm_client, instance, context, actions_text, self.analysis_max_tokens)
+            llm, instance, context, actions_text, self.analysis_max_tokens)
         runtime = self._ruleset_runtime(instance)
         allowed_uids = self._allowed_narrative_player_uids(instance)
         semantic_review_enabled = should_semantic_review(instance, actions_text)
         public_narration_context = _build_recent_public_narration_context(instance)
         quality_gate = build_quality_gate(
             instance,
-            self.llm_client,
+            llm,
             runtime=runtime,
             actions_text=actions_text,
             semantic_review=semantic_review_enabled,
@@ -875,7 +1016,7 @@ class RoundProcessor:
                 await on_reset()
 
         response, data = await call_llm_with_tag_retry(
-            self.llm_client, instance, gm_prompt, context, combat_model,
+            llm, instance, gm_prompt, context, combat_model,
             list(checks.last_checks(instance)), self.narrative_max_tokens, actions_text,
             on_delta=buffered_stream or on_delta,
             on_reset=quality_reset if buffered_stream is not None else on_reset,
@@ -917,7 +1058,7 @@ class RoundProcessor:
                 director_proposal_data = candidate
         if isinstance(runtime, NarrativeDirectorPlanningRuntime):
             try:
-                semantic_proposal = await runtime.plan_director_turn(instance, self.llm_client)
+                semantic_proposal = await runtime.plan_director_turn(instance, llm)
             except Exception:
                 logger.exception("Ruleset semantic Director planning failed; keeping deterministic proposal")
                 semantic_proposal = None

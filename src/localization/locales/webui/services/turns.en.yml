@@ -29,6 +29,7 @@
   check_failure_llm_upstream_status: "The dedicated check model provider or relay returned an upstream error (HTTP %{status}). This round was rolled back to the action phase; retry shortly or switch models."
   check_failure_output_truncated: "Dedicated check model output was truncated at the token limit. This round was rolled back to the action phase; retry or switch check models."
   check_model_not_configured: "The dedicated check model is not configured. Pick a valid provider and model in Settings, or turn off the dedicated check model."
+  gm_model_not_configured: "No GM model is available: the user GM is offline and no server main model is configured. Retry after the user GM reconnects or the configuration is fixed."
   round_rollback_failed: "The round could not be safely rolled back. Refresh and check the game state."
   invalid_check_plan: "The dedicated check model returned an invalid plan. This round was rolled back to the action phase and your submitted actions were kept. The GM can click \"Advance round\" to retry the check plan (each action is settled only once on retry)."
   invalid_check_plan_details: "Details: %{details}"

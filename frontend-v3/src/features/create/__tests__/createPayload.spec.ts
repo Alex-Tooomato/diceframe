@@ -9,6 +9,9 @@ import {
 } from '../createDraftStorage'
 import type { CharacterCard, LorebookCard } from '@/api/types'
 import type { PartyDraft } from '@/pages/create/CreatePartyStep.vue'
+import { emptyUserSettings, settingsPayload, type GmRoutingSettings } from '@/features/gm-routing/types'
+
+const serverGmRouting: GmRoutingSettings = { mode: 'server', user: null }
 
 function baseInput(overrides: Partial<BuildCreatePayloadInput> = {}): BuildCreatePayloadInput {
   return {
@@ -43,6 +46,7 @@ function baseInput(overrides: Partial<BuildCreatePayloadInput> = {}): BuildCreat
     roomPassword: '  pass12  ',
     mapBackground: { kind: 'auto' },
     players: [{ character_name: 'Hero', control: 'human' }],
+    gmRouting: serverGmRouting,
     ...overrides,
   }
 }
@@ -58,6 +62,18 @@ describe('features/create/buildCreateGamePayload', () => {
 
     const autoPwd = buildCreateGamePayload(baseInput({ openRoom: false, roomPassword: '' }))
     expect(autoPwd.room_password).toBeNull()
+  })
+
+  it('submits user GM routing without server-side model references', () => {
+    const payload = buildCreateGamePayload(baseInput({
+      gmRouting: { mode: 'user', user: { ...emptyUserSettings(), executor_label: 'My machine' } },
+    }))
+    expect(payload.gm_routing).toEqual(settingsPayload({
+      mode: 'user',
+      user: { ...emptyUserSettings(), executor_label: 'My machine' },
+    }))
+
+    expect(buildCreateGamePayload(baseInput()).gm_routing).toBeUndefined()
   })
 
   it('submits adventure_binding with installed recommended world without falling into custom_world', () => {

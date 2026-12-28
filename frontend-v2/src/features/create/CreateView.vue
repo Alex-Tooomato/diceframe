@@ -38,6 +38,8 @@ import { ruleSceneUrl } from '@/composables/useBackgroundImages'
 import { pickSceneImageReference, resolveSceneImageUrl, revokeSceneImageUrl, sceneImageCandidates, sceneImageStyle, uploadSceneImage } from '@/api/sceneImages'
 import { mapBackgroundSelection, uploadMapBackground } from '@/api/mapBackgrounds'
 import { isLlmConfigReady } from '@/utils/modelConfiguration'
+import GmRoutingEditor from '@/features/gm-routing/GmRoutingEditor.vue'
+import { settingsPayload, type GmRoutingSettings } from '@/features/gm-routing/types'
 import { roomPasswordProblem, roomPasswordProblemMessage } from '@/utils/roomPassword'
 import { moduleApi, type ModuleSummary } from '@/api/modules'
 import { adventureKey, launchTargetFromQuery, useAdventureSelection } from '@/features/create/adventureSelection'
@@ -484,6 +486,8 @@ const loreManageHref = computed(() => {
   return ''
 })
 const apiReady = computed(() => isLlmConfigReady(settings.config))
+// 本局 GM 来源。user GM 的模型配置留在 GM 浏览器本地，服务端只保存路由偏好。
+const gmRouting = ref<GmRoutingSettings>({ mode: 'server', user: null })
 const showApiSetupHint = computed(() => settingsChecked.value && !settings.error && !apiReady.value)
 
 function worldIdOf(w: WorldTemplateSummary | WorldSummary): string { return String(w.world_id || w.id || '') }
@@ -1041,6 +1045,8 @@ async function create() {
       ))
     }
     const payload: Record<string, unknown> = applyStoryMode({ solo: solo.value, difficulty: difficulty.value, rule_id: activeRule.value, play_mode: playMode.value, ...adventureSelection.bindingPayload.value, description: description.value, room_password: openRoom.value ? '' : (roomPassword.value.trim() || null), players, language: gameLanguage.value, scene_image: selectedSceneImage, map_background: selectedMapBackground, narrative_perspective: narrativePerspective.value, gm_style_override: gmStyleFollowWorld.value ? null : { ...gmStyle.value }, advancement_mode: supportsAdvancementPolicy.value ? advancementMode.value : 'milestone', advancement_authority: supportsAdvancementPolicy.value ? advancementAuthority.value : 'ai_gm' }, storyMode.value)
+    // user GM 模式随创建载荷提交；服务端不保存模型或密钥，仅写入路由槽位。
+    if (gmRouting.value.mode === 'user') payload.gm_routing = settingsPayload(gmRouting.value)
     let worldId = ''
     if (mode.value === 'template') {
       worldId = effectiveWorldId.value; payload.world_id = worldId
@@ -1347,6 +1353,12 @@ async function create() {
                 </label>
               </div>
             </fieldset>
+            <fieldset class="wide narrative-perspective-field create-gm-routing-field">
+              <legend>{{ gameDefault('GM 来源', 'GM source', 'GM-Quelle', 'GM の来源', 'Источник GM') }}</legend>
+              <GmRoutingEditor v-model="gmRouting"
+                               :server-provider-name="settings.config.ai_providers?.find(p => p.id === settings.config.llm_provider_ref)?.name || settings.config.llm_provider_ref || ''"
+                               :server-model="settings.config.model || ''" />
+            </fieldset>
             <template v-if="!seed.trim()">
               <div v-if="supportsAdvancementPolicy" class="wide advancement-policy-field">
                 <div class="advancement-policy-grid">
@@ -1432,6 +1444,9 @@ async function create() {
               <article v-if="supportsAdvancementPolicy && !seed.trim()"><span>{{ t('advancementMode') }}</span><strong>{{ advancementMode === 'milestone' ? t('advancementMilestone') : t('advancementXp') }} · {{ advancementAuthority === 'ai_gm' ? t('advancementAiGm') : t('advancementHumanGm') }}</strong></article>
               <article><span>{{ t('difficulty') }}</span><strong>{{ difficulty === DIFFICULTY_EASY ? t('easy') : difficulty === DIFFICULTY_HARDCORE ? t('hardcore') : t('normal') }}</strong></article>
               <article><span>{{ t('roomOpen') }}</span><strong>{{ openRoom ? gameDefault('公开房间', 'Open room', 'Offener Raum') : gameDefault('需要邀请或密码', 'Invite or password', 'Einladung oder Passwort') }}</strong></article>
+              <article><span>{{ gameDefault('GM 来源', 'GM source', 'GM-Quelle', 'GM の来源', 'Источник GM') }}</span><strong>{{ gmRouting.mode === 'user'
+                ? gameDefault('user GM（你的模型）', 'User GM (your model)', 'User-GM (dein Modell)', 'user GM（あなたのモデル）', 'user GM (ваша модель)')
+                : gameDefault('服务端 GM', 'Server GM', 'Server-GM', 'サーバー GM', 'GM сервера') }}</strong><small v-if="gmRouting.mode === 'user'">{{ gmRouting.user?.executor_label }}</small></article>
             </div>
           </div>
           <div class="create-confirm-party">

@@ -57,6 +57,9 @@ logger = logging.getLogger("trpg")
 class SwipeGenerator:
     """为指定历史轮次重新生成一个候选叙事。"""
 
+    # 类级默认：object.__new__ 构造（部分事务前置测试）也能安全判空。
+    _gm_routing: Any = None
+
     def __init__(
         self,
         llm_client: Any,
@@ -88,6 +91,10 @@ class SwipeGenerator:
     def set_scene_image_hook(self, hook) -> None:
         self._scene_image_hook = hook
 
+    def set_gm_routing_runtime(self, runtime) -> None:
+        """本局 GM 模型路由（user GM / 服务端）；None 表示沿用服务端客户端。"""
+        self._gm_routing = runtime
+
     async def generate(
         self,
         instance: GameInstance,
@@ -104,6 +111,23 @@ class SwipeGenerator:
                 instance.game_key,
             )
             return None
+        # swipe 属于 GM 主动操作：按本局 GM 路由解析有效客户端，用完即关。
+        generation = None
+        if getattr(self, "_gm_routing", None) is not None:
+            generation = self._gm_routing.begin(instance)
+        # getattr：object.__new__ 构造的事务前置测试没有 llm_client；
+        # preflight 之后才真正解析客户端（见 _generate_locked）。
+        server_client = getattr(self, "llm_client", None)
+        client = server_client
+        if generation is not None and generation.source == "user":
+            client = generation.llm_client or server_client
+        try:
+            return await self._generate(instance, round_num, client)
+        finally:
+            if generation is not None:
+                await generation.close()
+
+    async def _generate(self, instance: GameInstance, round_num: int, llm: Any) -> str | None:
         async with instance.historical_rewrite() as rewrite_entered:
             if not rewrite_entered:
                 return None
@@ -120,7 +144,7 @@ class SwipeGenerator:
                     getattr(instance, "round_unpriced_purchase_intents", []) or [],
                 )
                 narration, scene_payload = await self._generate_locked(
-                    staged, round_num, guidance=guidance, temp_offset=temp_offset,
+                    staged, round_num, llm, guidance=guidance, temp_offset=temp_offset,
                 )
                 if narration is None:
                     return None
@@ -153,11 +177,13 @@ class SwipeGenerator:
         self,
         instance: GameInstance,
         round_num: int,
+        llm: Any = None,
         *,
         guidance: str = "",
         temp_offset: float = 0.0,
     ) -> tuple[str | None, dict[str, Any] | None]:
         """为指定轮生成一个新 swipe（最多 5 个）。"""
+        llm = llm or getattr(self, "llm_client", None)
         target_entry = None
         target_idx = -1
         for i, entry in enumerate(instance.log):
@@ -241,7 +267,7 @@ class SwipeGenerator:
         lorebook_matches = await self.lore_retriever.retrieve(
             instance, actions_text, action_actor_uids=action_actor_uids,
             overall_budget=lore_char_budget(
-                self.llm_client.default if getattr(self, "llm_client", None) else ""
+                llm.default if llm else ""
             ),
         )
         active_sealed_terms = tuple(
@@ -262,7 +288,7 @@ class SwipeGenerator:
         pending_combat_events_text = combat_narrative.format_pending_events(instance)
 
         # 构建上下文（仅使用目标轮之前的日志），不临时改写共享 instance.log。
-        provider_name = self.llm_client.default if self.llm_client else ""
+        provider_name = llm.default if llm else ""
         context = await self.prompt.build_user_context(
             instance,
             gm_prompt,
@@ -287,14 +313,14 @@ class SwipeGenerator:
         clamped_offset = max(0.0, min(0.5, float(temp_offset or 0.0)))
         temperature = min(1.3, 0.9 + clamped_offset)
 
-        response = await self.llm_client.call(
+        response = await llm.call(
             system_prompt=gm_prompt,
             user_message=context,
             temperature=temperature,
             max_tokens=self.narrative_max_tokens,
         )
         response = await repair_malformed_protocol_response(
-            self.llm_client,
+            llm,
             response,
             system_prompt=gm_prompt,
             user_message=context,
@@ -304,7 +330,7 @@ class SwipeGenerator:
         )
         response.content = normalize_tag_protocol(response.content)
         response = await ensure_story_response(
-            instance, response, self.llm_client, system_prompt=gm_prompt,
+            instance, response, llm, system_prompt=gm_prompt,
             user_message=context, max_tokens=self.narrative_max_tokens,
             round_number=round_num, revision=len(swipes),
         )

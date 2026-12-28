@@ -49,6 +49,8 @@ from src.webui.services import combat_extension as combat_extension_service
 from src.webui.services import adventure_rewards, adventure_runtime
 from src.gameplays.contracts import GameplayProviderRegistry, project_gameplay_view
 from src.game_preferences import UNSET
+from src.webui.services.gm_relay import GmRelayHub
+from src.webui.services.gm_routing import GmRoutingDependencies, GmRoutingRuntime, GmRoutingService
 from src.commands import adventure_effects
 from src.commands.scene_transition import SceneTransitionNarrator
 from src.webui.services import ruleset_characters
@@ -200,6 +202,27 @@ class WebAPI(RestApiMixin):
         self._handler = handler
         self._gameplay_providers = gameplay_provider_registry or GameplayProviderRegistry()
         self._config_state = config_state if config_state is not None else {}
+        # Per-game GM routing is composition-owned because it needs live handler
+        # clients; the assembled game domain receives it through lifecycle hooks.
+        self._gm_relay_hub = GmRelayHub()
+        self._gm_routing_runtime = GmRoutingRuntime(
+            config_state=lambda: self._config_state,
+            server_clients=lambda: (
+                self._handler.llm_client,
+                self._handler.check_llm_client,
+                self._handler.check_model_enabled,
+            ),
+            relay_hub=self._gm_relay_hub,
+        )
+        self._gm_routing = GmRoutingService(
+            GmRoutingDependencies(
+                get_instance=self.get_game_instance,
+                save_instance=self._reg.save,
+            ),
+            self._gm_routing_runtime,
+        )
+        if handler is not None:
+            handler.set_gm_routing_runtime(self._gm_routing_runtime)
         self._save_config = save_config or (lambda: None)
         handler_rulesets = getattr(handler, "ruleset_registry", None)
         self._ruleset_registry: RulesetRuntimeRegistry = (
@@ -415,6 +438,11 @@ class WebAPI(RestApiMixin):
                 get_ruleset_gameplay_dependencies=(
                     lambda: self._ruleset_gameplay_dependencies
                 ),
+                # GM 路由创建期钩子：user 主模型在共享服务商目录中可解析即可
+                # 放宽服务端 LLM gate（对局只需确保有一个 GM 存在）；开局选择
+                # 在创建事务内写入本局路由槽位。
+                validate_gm_routing=self._validate_creation_gm_routing,
+                apply_gm_routing=self._gm_routing_runtime.apply_creation_settings,
             )
         )
         self._game_domain = game_domain
@@ -599,6 +627,30 @@ class WebAPI(RestApiMixin):
             "error": message,
             "missing": status["missing"],
         }
+
+    # GM 路由创建期校验：runtime 的 reason 码 → 用户可读提示（中文主语言）。
+    _GM_ROUTING_REASONS = {
+        "invalid_mode": "GM 来源仅支持 server / user",
+        "unsupported GM routing fields": "GM 路由配置包含未知字段",
+        "invalid GM routing executor_label": "执行器备注过长（≤80 字符）",
+    }
+
+    def _validate_creation_gm_routing(self, raw: Any) -> dict[str, Any] | None:
+        """创建载荷中的 GM 路由配置校验；None 表示通过（或未携带该字段）。"""
+        if raw is None:
+            return None
+        try:
+            self._gm_routing_runtime.validate_settings(raw)
+        except ValueError as exc:
+            reason = str(exc)
+            return {
+                "ok": False,
+                "error_code": "INVALID_GM_ROUTING",
+                "error": self._GM_ROUTING_REASONS.get(
+                    reason, f"GM 路由配置无效（{reason}）"
+                ),
+            }
+        return None
 
     # ---- 规则辅助 ----
 
@@ -2012,6 +2064,29 @@ class WebAPI(RestApiMixin):
 
     def ai_seat_settings(self, game_key: str) -> dict[str, Any]:
         return self._ai_seats.read(game_key)
+
+    def gm_routing_settings(self, game_key: str) -> dict[str, Any]:
+        return self._gm_routing.read(game_key)
+
+    async def update_gm_routing_settings(self, game_key: str, body: Any) -> dict[str, Any]:
+        return await self._gm_routing.update(game_key, body)
+
+    def set_gm_presence_probe(self, probe, pool=None) -> None:
+        """应用层注入 presence 探针与 SSE 通道（connection_pool）；热重载后重绑。
+
+        pool 传入时同时把 pool.broadcast 接到 user GM relay 通道（任务下发）；
+        probe 既驱动 GM 在线判定，也驱动 relay 的掉线检测。
+        """
+        self._gm_routing_runtime.set_presence_probe(probe)
+        self._gm_relay_hub.rebind(
+            presence=probe,
+            send=pool.broadcast if pool is not None else None,
+        )
+
+    @property
+    def gm_relay_hub(self) -> GmRelayHub | None:
+        """user GM client 执行器的任务通道（routes 层回传用）。"""
+        return self._gm_relay_hub
 
     def check_mode_settings(self, game_key: str, viewer: Any) -> dict[str, Any]:
         return self._check_modes.read(game_key, viewer)
@@ -3435,7 +3510,8 @@ class WebAPI(RestApiMixin):
                            advancement_authority: Any = UNSET,
                            unclaimed_control_default: str = "",
                            world_ref: dict[str, Any] | None = None,
-                           book_bindings: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                           book_bindings: list[dict[str, Any]] | None = None,
+                           gm_routing: dict[str, Any] | None = None) -> dict[str, Any]:
         return await self._game_lifecycle.create_game(
             world_id=world_id, game_name=game_name, group_name=group_name,
             rule_id=rule_id, solo=solo, lorebook_world_id=lorebook_world_id,
@@ -3458,6 +3534,7 @@ class WebAPI(RestApiMixin):
             unclaimed_control_default=unclaimed_control_default,
             world_ref=world_ref,
             book_bindings=book_bindings,
+            gm_routing=gm_routing,
         )
 
     # ---- 重开引用码 ----

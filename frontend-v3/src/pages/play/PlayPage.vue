@@ -32,6 +32,7 @@ import { usePlayBackdrop } from './usePlayBackdrop'
 import { usePlayPeerRecovery } from './usePlayPeerRecovery'
 import { usePlayRulesetGameplay } from './usePlayRulesetGameplay'
 import { usePlaySeatOps } from './usePlaySeatOps'
+import { useGmRelayExecutor } from '@/features/gm-routing/executor'
 
 const CINEMA_STORAGE_KEY = 'df_play_cinema_mode'
 
@@ -166,7 +167,7 @@ const {
 
 const {
   liveNarration, liveStory, streamResetReason, disconnected: sseDisconnected,
-  accessClosed, clearLiveNarration, closeStream, connectStream, reconnectNow,
+  accessClosed, clearLiveNarration, closeStream, connectStream, reconnectNow, gmRelayTask,
 } = useGameStream({
   gameKey,
   onRefresh: (scope) => { void loadGame(scope) },
@@ -176,6 +177,14 @@ const {
     roomPasswordOpen.value = true
   },
 })
+
+const gmRelayExecutor = useGmRelayExecutor({
+  gameKey: () => gameKey.value,
+  isGm: () => isGm.value,
+  tasks: () => gmRelayTask.value,
+})
+// The executor reads its own configuration; this call only activates its watch.
+gmRelayExecutor.activate()
 
 const { loadGame, loadOlderLog, invalidatePendingLoads } = usePlayGameLoader({
   gameKey,

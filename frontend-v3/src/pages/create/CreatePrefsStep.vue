@@ -3,11 +3,13 @@ import { ref } from 'vue'
 import { ImagePlus, Map as MapIcon, X } from 'lucide-vue-next'
 import PlayerRollPreference from '@/features/play/dice/PlayerRollPreference.vue'
 import AdventureLanguageHint from '@/features/create/AdventureLanguageHint.vue'
+import GmRoutingEditor from '@/features/gm-routing/GmRoutingEditor.vue'
 import DfButton from '@/components/ui/DfButton.vue'
 import DfSelect from '@/components/ui/DfSelect.vue'
 import DfSwitch from '@/components/ui/DfSwitch.vue'
 import DfTextarea from '@/components/ui/DfTextarea.vue'
 import { BUILTIN_MAP_BACKGROUNDS, MAP_BACKGROUND_ACCEPT } from '@/api/mapBackgrounds'
+import type { GmRoutingSettings } from '@/features/gm-routing/types'
 import { LOCALE_OPTIONS, useAppLocale } from '@/lib/i18n'
 import { usePageGuide } from '@/components/guide/useGuidedTour'
 
@@ -38,6 +40,9 @@ defineProps<{
   botAdapterInstalled?: boolean
   botAdapterReady?: boolean
   botAdapterName?: string
+  gmRouting: GmRoutingSettings
+  serverProviderName?: string
+  serverModel?: string
 }>()
 
 const emit = defineEmits<{
@@ -57,6 +62,7 @@ const emit = defineEmits<{
   'pick-map-background': [file: File]
   'clear-map-background': []
   'update:bindQqGroup': [val: boolean]
+  'update:gmRouting': [val: GmRoutingSettings]
 }>()
 
 const { t } = useAppLocale()
@@ -196,6 +202,16 @@ function onPickMapBg(e: Event) {
           />
         </div>
       </template>
+    </div>
+
+    <!-- GM source: user mode keeps model credentials in the GM browser only. -->
+    <div v-if="!isSeedMode" class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/50 p-4">
+      <GmRoutingEditor
+        :model-value="gmRouting"
+        :server-provider-name="serverProviderName"
+        :server-model="serverModel"
+        @update:model-value="emit('update:gmRouting', $event)"
+      />
     </div>
 
     <!-- Optional QQ group binding after creation -->

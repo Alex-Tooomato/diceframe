@@ -179,6 +179,32 @@ def check_model_result(instance: Any, exc: CheckPreparationError) -> dict[str, A
     }, 409)
 
 
+
+
+def gm_model_result(instance: Any, exc: BaseException) -> dict[str, Any]:
+    """Build a retryable 409 result when no per-game or server GM model is usable."""
+    language = getattr(instance, "language", "") or None
+    message = t(f"{_NS}.gm_model_not_configured", language)
+    record = build_round_failure_record(
+        instance,
+        stage="gm_model",
+        error_code="GM_MODEL_NOT_CONFIGURED",
+        message=message,
+        failure_reason="gm_model_not_configured",
+        rolled_back=True,
+        exc=exc,
+    )
+    record_round_failure(instance, record)
+    return _res({
+        "ok": False,
+        "error_code": "GM_MODEL_NOT_CONFIGURED",
+        "error": message,
+        "failure": project_round_failure(record, viewer_is_gm=False),
+        "advanced": False,
+        "rolled_back": True,
+        "phase": "error",
+    }, 409)
+
 async def notify_round_failed(on_delta: Any) -> None:
     """Broadcast a lightweight round_failed SSE signal so every table client refreshes."""
     notify = getattr(on_delta, "round_failed", None)

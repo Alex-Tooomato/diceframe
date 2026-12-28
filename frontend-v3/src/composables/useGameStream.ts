@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, type Ref } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, type Ref } from 'vue'
 import { api, buildApiUrl, invalidateApiCache, openGameEventSource } from '@/api/client'
 import type { StorySequence } from '@/api/types'
 import { activeGuestRelaySession, buildGuestRelayEventsUrl } from '@/features/peer/guestSession'
@@ -53,6 +53,7 @@ export function useGameStream(options: UseGameStreamOptions) {
   const accessClosed = ref(false)
   const needsRoomPassword = ref(false)
   const eventCursor = ref('')
+  const gmRelayTask = shallowRef<{ seq: number; task: GameSsePayload | null }>({ seq: 0, task: null })
 
   let streamEpoch = 0
   let disposed = false
@@ -218,6 +219,10 @@ export function useGameStream(options: UseGameStreamOptions) {
           streamResetReason.value = ''
           liveStory.value = payload.story
         }
+        return
+      }
+      if (effect === 'gm-relay-task') {
+        gmRelayTask.value = { seq: gmRelayTask.value.seq + 1, task: payload }
         return
       }
       const type = String(payload?.type || payload?.event_type || '')
@@ -394,6 +399,7 @@ export function useGameStream(options: UseGameStreamOptions) {
     accessClosed,
     needsRoomPassword,
     eventCursor,
+    gmRelayTask,
     clearLiveNarration,
     connectStream,
     closeStream,

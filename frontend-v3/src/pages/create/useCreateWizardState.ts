@@ -8,6 +8,7 @@ import type { CharacterCard, LorebookCard, RuleSummary, WorldSummary } from '@/a
 import { peekApiCache } from '@/api/client'
 import { useAdventureSelection } from '@/features/create/adventureSelection'
 import { defaultCardControl } from '@/features/create/cardControl'
+import { settingsPayload, type GmRoutingSettings } from '@/features/gm-routing/types'
 import { GAL_RULE_ID } from '@/features/create/galMode'
 import type { RuleBuilderDiscovery } from '@/features/rulesets/builderHelper'
 import { useAppLocale } from '@/lib/i18n'
@@ -95,6 +96,7 @@ export function useCreateWizardState() {
   const mapBackgroundFile = ref<File | null>(null)
   const mapBackgroundFileName = ref('')
   const bindQqGroup = ref(false)
+  const gmRouting = ref<GmRoutingSettings>({ mode: 'server', user: null })
 
   const launchSuccessModal = ref({ open: false, password: '', gameKey: '' })
   const reviewModal = ref({ open: false, seatIndex: -1, sourceRuleName: '', pendingCreate: false })
@@ -259,6 +261,7 @@ export function useCreateWizardState() {
     mapBackgroundFile,
     mapBackgroundFileName,
     bindQqGroup,
+    gmRouting,
     launchSuccessModal,
     reviewModal,
     partyStepRef,

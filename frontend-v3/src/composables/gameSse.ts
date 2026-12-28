@@ -7,9 +7,25 @@ export interface GameSsePayload {
   state_version?: number
   error_code?: string
   needs_room_password?: boolean
+  /** user GM client executor task (server -> GM browser, targeted delivery). */
+  task_id?: string
+  kind?: string
+  deadline_ts?: number
+  params?: GameSseRelayTaskParams
 }
 
-export type GameSseEffect = 'baseline' | 'narration-delta' | 'narration-reset' | 'story-update' | 'refresh'
+export interface GameSseRelayTaskParams {
+  system_prompt?: string
+  user_message?: string
+  temperature?: number
+  max_tokens?: number
+  json_mode?: boolean
+  tools?: unknown
+  tool_choice?: string
+  stream_hint?: boolean
+}
+
+export type GameSseEffect = 'baseline' | 'narration-delta' | 'narration-reset' | 'story-update' | 'gm-relay-task' | 'refresh'
 
 /**
  * An SSE baseline establishes the cursor for reconciling the first HTTP snapshot.
@@ -20,6 +36,7 @@ export function gameSseEffect(payload: GameSsePayload | null): GameSseEffect {
   if (type === 'narration_delta') return 'narration-delta'
   if (type === 'narration_reset') return 'narration-reset'
   if (type === 'story_update') return 'story-update'
+  if (type === 'gm_relay_task') return 'gm-relay-task'
   return 'refresh'
 }
 
