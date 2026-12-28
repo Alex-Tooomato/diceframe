@@ -7,13 +7,13 @@ RUN npm ci --legacy-peer-deps
 
 COPY frontend-v2/ ./
 COPY src/localization/ /build/src/localization/
-RUN npm run build
+RUN NODE_OPTIONS=--max-old-space-size=768 npm run build
 
 WORKDIR /build/frontend-v3
 COPY frontend-v3/package.json frontend-v3/package-lock.json ./
 RUN npm ci --legacy-peer-deps
 COPY frontend-v3/ ./
-RUN npm run build
+RUN NODE_OPTIONS=--max-old-space-size=768 npm run build
 
 
 FROM python:3.11-slim AS update-build
