@@ -10,6 +10,7 @@ RUN npm ci --legacy-peer-deps --omit=optional
 COPY src/localization/ /build/src/localization/
 COPY static-v2/ /build/static-v2/
 COPY static-v3/ /build/static-v3/
+COPY frontend-v3/package.json /build/frontend-v3/package.json
 
 
 FROM python:3.11-slim AS update-build
