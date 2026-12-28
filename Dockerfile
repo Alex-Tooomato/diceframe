@@ -17,11 +17,16 @@ FROM python:3.11-slim AS update-build
 
 ARG VERSION=""
 ARG COMMIT_SHA=""
+# Mainland servers download PyPI wheels at ~40 kB/s; opt into a mirror via
+# --build-arg PIP_INDEX_URL=... . Hash pinning (--require-hashes) still applies.
+ARG PIP_INDEX_URL=""
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 WORKDIR /build
 COPY . ./
 COPY --from=frontend-build /build/static-v2 ./static-v2
 COPY --from=frontend-build /build/static-v3 ./static-v3
-RUN DICEFRAME_BUILD_VERSION="${VERSION}" python scripts/build_docker_update.py \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    DICEFRAME_BUILD_VERSION="${VERSION}" python scripts/build_docker_update.py \
       --allow-dirty --skip-frontend --commit "${COMMIT_SHA}" --output-dir /seed-dist \
     && archive="$(find /seed-dist -maxdepth 1 -name '*-docker-update-linux-amd64.zip' -type f -print -quit)" \
     && test -n "${archive}" \
