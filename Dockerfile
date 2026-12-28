@@ -25,8 +25,9 @@ WORKDIR /build
 COPY . ./
 COPY --from=frontend-build /build/static-v2 ./static-v2
 COPY --from=frontend-build /build/static-v3 ./static-v3
-RUN --mount=type=cache,target=/root/.cache/pip \
-    DICEFRAME_BUILD_VERSION="${VERSION}" python scripts/build_docker_update.py \
+# Legacy builders (no buildx) cannot use cache mounts; PIP_INDEX_URL alone
+# fixes the mainland download bottleneck.
+RUN DICEFRAME_BUILD_VERSION="${VERSION}" python scripts/build_docker_update.py \
       --allow-dirty --skip-frontend --commit "${COMMIT_SHA}" --output-dir /seed-dist \
     && archive="$(find /seed-dist -maxdepth 1 -name '*-docker-update-linux-amd64.zip' -type f -print -quit)" \
     && test -n "${archive}" \
